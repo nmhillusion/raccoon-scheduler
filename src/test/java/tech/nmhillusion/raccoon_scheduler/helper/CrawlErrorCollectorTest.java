@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CrawlErrorCollectorTest {
     private static Map<String, Object> error(String sourceKey, String message) {
@@ -50,5 +51,25 @@ class CrawlErrorCollectorTest {
         collector.clear();
 
         assertEquals(0, collector.snapshot().size());
+    }
+
+    @Test
+    void buildsAnErrorEntryFromAThrowable() {
+        final Map<String, Object> errorEntry = CrawlErrorCollector.buildErrorEntry(
+                "vnexpress", new IllegalStateException("publish failed"), "2026-12-13T10:00:00.000+07:00");
+
+        assertEquals("vnexpress", errorEntry.get("sourceKey"));
+        assertEquals("publish failed", errorEntry.get("errorMessage"));
+        assertEquals("2026-12-13T10:00:00.000+07:00", errorEntry.get("timestamp"));
+    }
+
+    @Test
+    void errorEntryKeepsTheStacktraceOfTheFailure() {
+        final Map<String, Object> errorEntry = CrawlErrorCollector.buildErrorEntry(
+                "soha", new IllegalStateException("push failed"), "2026-12-13T10:00:00.000+07:00");
+
+        final String stackTrace = String.valueOf(errorEntry.get("stackTrace"));
+        assertTrue(stackTrace.contains("IllegalStateException"));
+        assertTrue(stackTrace.contains("push failed"));
     }
 }

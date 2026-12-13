@@ -28,6 +28,7 @@ import tech.nmhillusion.raccoon_scheduler.helper.CrawlErrorCollector;
 import tech.nmhillusion.raccoon_scheduler.helper.CrawlNewsHelper;
 import tech.nmhillusion.raccoon_scheduler.helper.NewsItemDocumentMapper;
 import tech.nmhillusion.raccoon_scheduler.helper.NewsPageBoundaryPlanner;
+import tech.nmhillusion.raccoon_scheduler.helper.NewsSourceRunCompletion;
 import tech.nmhillusion.raccoon_scheduler.service.CrawlNewsService;
 import tech.nmhillusion.raccoon_scheduler.service.GmailService;
 
@@ -43,7 +44,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -74,7 +74,6 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
     private final List<String> DISABLED_SOURCES = new ArrayList<>();
     private final Map<String, Pattern> FILTERED_WORD_PATTERNS = new HashMap<>();
     private final ExecutorService executorService = Executors.newCachedThreadPool();
-    private final AtomicInteger completedCrawlNewsSourceCount = new AtomicInteger();
     private final CrawlErrorCollector crawlErrorCollector = new CrawlErrorCollector();
     private final HttpHelper httpHelper = new HttpHelper();
     private final FirebaseWrapper firebaseWrapper = FirebaseWrapper.getInstance();
@@ -165,7 +164,6 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
             getLogger(this).info("Start crawl news from web >>");
 
             emptyLocalFolder();
-            completedCrawlNewsSourceCount.setOpaque(0);
             crawlErrorCollector.clear();
 
             final List<String> newsSourceKeys = new ArrayList<>();
@@ -193,6 +191,13 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
 //            final List<String> newsSourceKeys = List.of("voa-tieng-viet"); //-- Mark: TESTING
 
             final int newsSourceSize = newsSourceKeys.size();
+            final NewsSourceRunCompletion runCompletion = new NewsSourceRunCompletion(
+                    newsSourceSize,
+                    () -> {
+                        getLogger(this).info("<< Finish crawl news from web");
+                        loadFromLocalAndPushToServer(newsSourceKeys, newsSourcesJsonConfig);
+                    }
+            );
             for (int sourceKeyIdx = 0; sourceKeyIdx < newsSourceSize; ++sourceKeyIdx) {
                 final String sourceKey = newsSourceKeys.get(sourceKeyIdx);
 
@@ -246,23 +251,16 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                             getLogger(this).error(ex);
                             reportErrorWhenCrawlNews(sourceKey, ex);
                         } finally {
-                            final int currentCompletedCount = completedCrawlNewsSourceCount.incrementAndGet();
-                            getLogger(this).info("[complete craw news status: $current/$total]"
-                                    .replace("$current", String.valueOf(currentCompletedCount))
-                                    .replace("$total", String.valueOf(newsSourceSize))
-                            );
-
-                            if (currentCompletedCount == newsSourceSize) {
-                                getLogger(this).info("<< Finish crawl news from web");
-                                loadFromLocalAndPushToServer(newsSourceKeys, newsSourcesJsonConfig);
-                            }
+                            settleNewsSource(runCompletion, newsSourceSize);
                         }
                     });
                 } catch (Throwable ex) {
                     getLogger(this).error(ex);
                     reportErrorWhenCrawlNews(sourceKey, ex);
+                    // a source that never reached a worker must still settle, or the run never publishes
+                    settleNewsSource(runCompletion, newsSourceSize);
                 } finally {
-                    getLogger(this).info("complete execute for crawl source news of sourceKey: " + sourceKey + "; sourceKeyIdx: " + sourceKeyIdx + "; completedCrawlNewsSourceCount: " + completedCrawlNewsSourceCount.get() + "; total: " + newsSourceSize);
+                    getLogger(this).info("submitted crawl source news of sourceKey: " + sourceKey + "; sourceKeyIdx: " + sourceKeyIdx + "; settledCount: " + runCompletion.settledCount() + "; total: " + newsSourceSize);
                 }
 
 //                break; //-- Mark: TESTING
@@ -270,23 +268,24 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
         }
     }
 
+    /**
+     * Records one settled crawl source and logs progress. The run publishes when
+     * the last source settles, whether its task finished or it never got submitted.
+     */
+    private void settleNewsSource(NewsSourceRunCompletion runCompletion, int newsSourceSize) {
+        final int settledCount = runCompletion.settle();
+        getLogger(this).infoFormat("[complete crawl news status: %s/%s]", settledCount, newsSourceSize);
+    }
+
     private void reportErrorWhenCrawlNews(String sourceKey, Throwable ex) {
         try {
-            String exStacktrace = "";
-            try (final ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                ex.printStackTrace(
-                        new PrintStream(baos)
-                );
-                baos.flush();
-
-                exStacktrace = baos.toString(StandardCharsets.UTF_8);
-            }
-            final Map<String, Object> errorData = new LinkedHashMap<>();
-            errorData.put("sourceKey", sourceKey);
-            errorData.put("errorMessage", ex.getMessage());
-            errorData.put("stackTrace", exStacktrace);
-            errorData.put("timestamp", ZonedDateTime.now().format(dateTimeFormatter));
+            final Map<String, Object> errorData = CrawlErrorCollector.buildErrorEntry(
+                    sourceKey
+                    , ex
+                    , ZonedDateTime.now().format(dateTimeFormatter)
+            );
             crawlErrorCollector.add(errorData);
+            final String exStacktrace = String.valueOf(errorData.get("stackTrace"));
 
             gmailService.sendMail(
                     new MailEntity()
@@ -311,7 +310,8 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
 
             );
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            // reporting an error must never stop the run from publishing
+            getLogger(this).error(e);
         }
     }
 
@@ -338,6 +338,11 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                     publishNewsItemsToServer(sourceKey, filteredNewsItems);
                 } catch (Throwable e) {
                     getLogger(this).error(e);
+                    crawlErrorCollector.add(CrawlErrorCollector.buildErrorEntry(
+                            sourceKey
+                            , e
+                            , ZonedDateTime.now().format(dateTimeFormatter)
+                    ));
                 }
             }
 
@@ -680,6 +685,8 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                         summaryData.put("pageSize", NEWS_PAGE_SIZE);
                         summaryData.put("pages", pageBoundaries);
                     } else {
+                        getLogger(this).warn("page boundaries exceed the summary cap, dropping them for this run >>> boundaries: %s ; cap: %s"
+                                .formatted(pageBoundaries.size(), MAX_SUMMARY_PAGE_BOUNDARIES));
                         // never leave a longer, stale boundary array behind the merge
                         summaryData.put("pages", FieldValue.delete());
                     }
