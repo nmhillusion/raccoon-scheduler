@@ -3,6 +3,7 @@ package tech.nmhillusion.raccoon_scheduler.helper;
 import org.junit.jupiter.api.Test;
 import tech.nmhillusion.raccoon_scheduler.entity.news.NewsEntity;
 
+import com.google.cloud.Timestamp;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -151,5 +152,38 @@ class NewsItemDocumentMapperTest {
         );
 
         assertFalse(NewsItemDocumentMapper.hasSameContent(null, freshDocument));
+    }
+
+    @Test
+    void unchangedDocumentReadBackFromFirestoreHasSameContent() {
+        final Map<String, Object> freshDocument = NewsItemDocumentMapper.toDocument(
+                "vnexpress", sampleNews(), CRAWLED_AT, DATE_TIME_FORMATTER
+        );
+
+        // what a Firestore read actually returns: timestamps as com.google.cloud.Timestamp
+        final Map<String, Object> persistedDocument = new LinkedHashMap<>(freshDocument);
+        persistedDocument.put(NewsItemDocumentMapper.FIELD_PUB_DATE_TS,
+                Timestamp.of((Date) freshDocument.get(NewsItemDocumentMapper.FIELD_PUB_DATE_TS))
+        );
+        persistedDocument.put(NewsItemDocumentMapper.FIELD_CRAWLED_AT,
+                Timestamp.of((Date) freshDocument.get(NewsItemDocumentMapper.FIELD_CRAWLED_AT))
+        );
+
+        assertTrue(NewsItemDocumentMapper.hasSameContent(persistedDocument, freshDocument),
+                "a re-crawl of an unchanged article must not be seen as changed");
+    }
+
+    @Test
+    void differentPublishedInstantHasDifferentContent() {
+        final Map<String, Object> freshDocument = NewsItemDocumentMapper.toDocument(
+                "vnexpress", sampleNews(), CRAWLED_AT, DATE_TIME_FORMATTER
+        );
+        final Map<String, Object> persistedDocument = new LinkedHashMap<>(freshDocument);
+        persistedDocument.put(NewsItemDocumentMapper.FIELD_PUB_DATE_TS,
+                Timestamp.of(Date.from(sampleNews().getPubDate().plusMinutes(1).toInstant()))
+        );
+
+        assertFalse(NewsItemDocumentMapper.hasSameContent(persistedDocument, freshDocument),
+                "a changed published instant must still be detected");
     }
 }

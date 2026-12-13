@@ -2,6 +2,7 @@ package tech.nmhillusion.raccoon_scheduler.helper;
 
 import tech.nmhillusion.raccoon_scheduler.entity.news.NewsEntity;
 
+import com.google.cloud.Timestamp;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -89,12 +90,32 @@ public final class NewsItemDocumentMapper {
             return false;
         }
 
-        final Map<String, Object> existingContent = new LinkedHashMap<>(existingDocument);
-        final Map<String, Object> newContent = new LinkedHashMap<>(newDocument);
-        existingContent.remove(FIELD_CRAWLED_AT);
-        newContent.remove(FIELD_CRAWLED_AT);
+        final Map<String, Object> existingContent = comparableContentOf(existingDocument);
+        final Map<String, Object> newContent = comparableContentOf(newDocument);
 
         return existingContent.equals(newContent);
+    }
+
+    private static Map<String, Object> comparableContentOf(Map<String, Object> document) {
+        final Map<String, Object> content = new LinkedHashMap<>(document);
+        content.remove(FIELD_CRAWLED_AT);
+        content.replaceAll((fieldPath, value) -> comparableValueOf(value));
+        return content;
+    }
+
+    /**
+     * Firestore reads timestamp fields back as {@link Timestamp}, while
+     * {@link #toDocument} builds them with {@link Date}. Compare the instant,
+     * not the wrapper class.
+     */
+    private static Object comparableValueOf(Object value) {
+        if (value instanceof Date date) {
+            return date.getTime();
+        }
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toDate().getTime();
+        }
+        return value;
     }
 
     private static String normalizeForId(String sourceKey) {
