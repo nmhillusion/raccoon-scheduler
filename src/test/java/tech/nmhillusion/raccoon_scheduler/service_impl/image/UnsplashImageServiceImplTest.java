@@ -1,6 +1,7 @@
 package tech.nmhillusion.raccoon_scheduler.service_impl.image;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tech.nmhillusion.n2mix.util.IOStreamUtil;
 import tech.nmhillusion.raccoon_scheduler.entity.image.unsplash.UnsplashImageEntity;
@@ -11,6 +12,7 @@ import tech.nmhillusion.raccoon_scheduler.service.image.UnsplashImageService;
  * <p>
  * created date: 2024-05-12
  */
+@Tag("integration")
 class UnsplashImageServiceImplTest {
 
     @Test

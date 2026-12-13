@@ -4,5 +4,7 @@ config:
 service-account:
   project-id: nmhillusion-service
   storageBucketName: nmhillusion-service.appspot.com
+  # Set FIREBASE_SERVICE_ACCOUNT_PATH to override this file path per host.
+  # The value below is the workstation fallback used when the variable is unset.
   #    path: ~/.firebase-service-account.json
   path: "C:\\Users\\nmhil\\OneDrive\\Sync\\data\\service-acc.json"

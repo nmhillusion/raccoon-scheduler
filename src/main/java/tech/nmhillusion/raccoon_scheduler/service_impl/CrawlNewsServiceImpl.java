@@ -1,6 +1,5 @@
 package tech.nmhillusion.raccoon_scheduler.service_impl;
 
-import com.google.api.core.ApiFuture;
 import com.google.cloud.Timestamp;
 import com.google.cloud.firestore.*;
 import jakarta.annotation.PostConstruct;
@@ -83,7 +82,6 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
     private DateTimeFormatter dateTimeFormatter;
     @Value("${service.crawl-news.enable}")
     private boolean enableExecution;
-    private String updatedDateOfNewsSource;
 
     public CrawlNewsServiceImpl(GmailService gmailService) {
         this.gmailService = gmailService;
@@ -110,8 +108,6 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                     .map(word -> new ChainMap<String, Pattern>().chainPut(word, Pattern.compile("(^|\\W)" + word + "(\\W|$)", Pattern.CASE_INSENSITIVE)))
                     .forEach(FILTERED_WORD_PATTERNS::putAll);
 
-            updatedDateOfNewsSource = yamlReader.getProperty("source-news.updatedTime", String.class);
-            getLogger(this).info("updatedDateOfNewsSource = " + updatedDateOfNewsSource);
             getLogger(this).info("DISABLED_SOURCES: " + DISABLED_SOURCES);
             getLogger(this).info("rawFilteredWords: " + rawFilteredWords + "; FILTERED_WORDS: " + FILTERED_WORD_PATTERNS + "; size: " + FILTERED_WORD_PATTERNS.size());
         } catch (Exception ex) {
@@ -123,36 +119,6 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
     @Override
     public boolean isEnableExecution() {
         return enableExecution;
-    }
-
-    private void updateForNewsSourceState(List<String> newsSourceList) throws Throwable {
-        firebaseWrapper
-                .runWithWrapper(firebaseHelper ->
-                {
-                    final Optional<Firestore> _firestoreOpt = firebaseHelper.getFirestore();
-                    if (_firestoreOpt.isPresent()) {
-                        final Firestore firestore_ = _firestoreOpt.get();
-
-                        final DocumentReference summaryDocRef = firestore_.collection(FIRESTORE_NEWS_SUMMARY_PATH)
-                                .document(FIRESTORE_NEWS_SUMMARY_DOC_ID);
-                        final ApiFuture<DocumentSnapshot> documentSnapshotApiFuture = summaryDocRef.get();
-                        final DocumentSnapshot currentData = documentSnapshotApiFuture.get();
-                        final String fbLastModifiedTime = currentData.get("lastModifiedTime", String.class);
-
-                        if (!String.valueOf(updatedDateOfNewsSource).equals(fbLastModifiedTime)) {
-                            final ApiFuture<WriteResult> pushStateFuture = summaryDocRef.set(
-                                    new ChainMap<String, Object>()
-                                            .chainPut("lastModifiedTime", updatedDateOfNewsSource)
-                                            .chainPut("sourceKeys", newsSourceList),
-                                    SetOptions.merge()
-                            );
-
-                            final WriteResult pushResult = pushStateFuture.get();
-
-                            getLogger(this).info("updateForNewsSourceState - push result: " + pushResult);
-                        }
-                    }
-                });
     }
 
     @Override
@@ -185,7 +151,6 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
 
 
             Collections.shuffle(newsSourceKeys);
-            updateForNewsSourceState(newsSourceKeys);
 
             getLogger(this).info("==> newsSourceKeys: %s".formatted(newsSourceKeys));
 //            final List<String> newsSourceKeys = List.of("voa-tieng-viet"); //-- Mark: TESTING
