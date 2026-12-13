@@ -1,6 +1,7 @@
 package tech.nmhillusion.raccoon_scheduler.service_impl;
 
 import com.google.api.core.ApiFuture;
+import com.google.cloud.Timestamp;
 import com.google.cloud.firestore.*;
 import jakarta.annotation.PostConstruct;
 import org.json.JSONArray;
@@ -26,6 +27,7 @@ import tech.nmhillusion.raccoon_scheduler.entity.news.NewsEntity;
 import tech.nmhillusion.raccoon_scheduler.helper.CrawlErrorCollector;
 import tech.nmhillusion.raccoon_scheduler.helper.CrawlNewsHelper;
 import tech.nmhillusion.raccoon_scheduler.helper.NewsItemDocumentMapper;
+import tech.nmhillusion.raccoon_scheduler.helper.NewsPageBoundaryPlanner;
 import tech.nmhillusion.raccoon_scheduler.service.CrawlNewsService;
 import tech.nmhillusion.raccoon_scheduler.service.GmailService;
 
@@ -63,6 +65,10 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
     private static final int NEWS_RETENTION_HOURS = 24;
     private static final int CLEAN_UP_BATCH_SIZE = 500;
     private static final int EXISTING_ITEMS_READ_BATCH_SIZE = 100;
+    private static final int NEWS_PAGE_SIZE = 20;
+    private static final int SUMMARY_SCAN_BATCH_SIZE = 500;
+    private static final int MAX_SUMMARY_PAGE_BOUNDARIES = 500;
+    private static final String NEWS_PAGE_BOUNDARY_DOC_ID_FIELD = "docId";
     private static final int MIN_INTERVAL_CRAWL_NEWS_TIME_IN_MILLIS = 5_000;
     private static final String LOCAL_FOLDER_PATH = "temp-data";
     private final List<String> DISABLED_SOURCES = new ArrayList<>();
@@ -572,14 +578,18 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                         }
                     }
 
+                    // expired items must stay invisible to the boundary read that follows
+                    bulkWriter.flush().get();
                     bulkWriter.close();
                     getLogger(this).infoFormat("cleaned up expired news items: %s", deletedCount);
                 });
     }
 
     /**
-     * Publishes the total item count and the per-feed counts in a single document,
-     * so the reader can render the filter chips without reading every item.
+     * Publishes the item counts and the page boundaries in a single document, so the
+     * reader can render the filter chips and open a deep-linked page with one query.
+     * Both come from the same ordered, projected read, taken after expired items are
+     * deleted and written immediately afterwards, so they describe the same item set.
      */
     private void writeNewsSummaryDocument(List<String> newsSourceKeys) throws Throwable {
         firebaseWrapper
@@ -592,20 +602,68 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                     final Firestore firestore_ = _firestoreOpt.get();
                     final CollectionReference itemsCollection = firestore_.collection(FIRESTORE_ITEMS_COLLECTION_PATH);
 
-                    final Map<String, Object> feedCounts = new LinkedHashMap<>();
-                    long totalItems = 0;
-                    for (final String sourceKey : newsSourceKeys) {
-                        final long countOfSource = itemsCollection
-                                .whereEqualTo(NewsItemDocumentMapper.FIELD_SOURCE_KEY, sourceKey)
-                                .count()
-                                .get()
-                                .get()
-                                .getCount();
+                    final Map<String, Long> countedItemsPerSource = new LinkedHashMap<>();
+                    final List<NewsPageBoundaryPlanner.Boundary> orderedItems = new ArrayList<>();
 
-                        if (countOfSource > 0) {
+                    // read the whole collection in read order: one projected field for the
+                    // cursor, one for the per-feed counts; the document id comes for free
+                    QueryDocumentSnapshot lastSnapshotOfWindow = null;
+                    while (true) {
+                        Query summaryScanQuery = itemsCollection
+                                .orderBy(NewsItemDocumentMapper.FIELD_PUB_DATE_TS, Query.Direction.DESCENDING)
+                                // page 1 and "next" read in this exact order, so the boundaries must follow it
+                                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
+                                .select(NewsItemDocumentMapper.FIELD_PUB_DATE_TS, NewsItemDocumentMapper.FIELD_SOURCE_KEY)
+                                .limit(SUMMARY_SCAN_BATCH_SIZE);
+
+                        if (null != lastSnapshotOfWindow) {
+                            summaryScanQuery = summaryScanQuery.startAfter(lastSnapshotOfWindow);
+                        }
+
+                        final List<QueryDocumentSnapshot> itemsWindow = summaryScanQuery
+                                .get()
+                                .get()
+                                .getDocuments();
+
+                        for (final QueryDocumentSnapshot itemDocument : itemsWindow) {
+                            final Timestamp publishedTimestamp = itemDocument.getTimestamp(NewsItemDocumentMapper.FIELD_PUB_DATE_TS);
+                            if (null == publishedTimestamp) {
+                                continue;
+                            }
+
+                            orderedItems.add(new NewsPageBoundaryPlanner.Boundary(publishedTimestamp, itemDocument.getId()));
+
+                            final String sourceKey = itemDocument.getString(NewsItemDocumentMapper.FIELD_SOURCE_KEY);
+                            if (null != sourceKey && !sourceKey.isBlank()) {
+                                countedItemsPerSource.merge(sourceKey, 1L, Long::sum);
+                            }
+                        }
+
+                        if (itemsWindow.size() < SUMMARY_SCAN_BATCH_SIZE) {
+                            break;
+                        }
+                        lastSnapshotOfWindow = itemsWindow.get(itemsWindow.size() - 1);
+                    }
+
+                    // keep the configured feed order, then append feeds that still hold items
+                    // although they are no longer configured
+                    final Map<String, Object> feedCounts = new LinkedHashMap<>();
+                    for (final String sourceKey : newsSourceKeys) {
+                        final Long countOfSource = countedItemsPerSource.remove(sourceKey);
+                        if (null != countOfSource && countOfSource > 0) {
                             feedCounts.put(sourceKey, countOfSource);
                         }
-                        totalItems += countOfSource;
+                    }
+                    feedCounts.putAll(countedItemsPerSource);
+
+                    final long totalItems = orderedItems.size();
+                    final List<Map<String, Object>> pageBoundaries = new ArrayList<>();
+                    for (final NewsPageBoundaryPlanner.Boundary boundary
+                            : NewsPageBoundaryPlanner.plan(orderedItems, NEWS_PAGE_SIZE)) {
+                        final Map<String, Object> boundaryCursor = new LinkedHashMap<>();
+                        boundaryCursor.put(NewsItemDocumentMapper.FIELD_PUB_DATE_TS, boundary.pubDateTs());
+                        boundaryCursor.put(NEWS_PAGE_BOUNDARY_DOC_ID_FIELD, boundary.docId());
+                        pageBoundaries.add(Map.of("last", boundaryCursor));
                     }
 
                     final List<Map<String, Object>> errors = crawlErrorCollector.snapshot();
@@ -616,12 +674,26 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                     summaryData.put("errors", errors);
                     summaryData.put("lastError", FieldValue.delete());
 
+                    if (pageBoundaries.size() <= MAX_SUMMARY_PAGE_BOUNDARIES) {
+                        summaryData.put("pageSize", NEWS_PAGE_SIZE);
+                        summaryData.put("pages", pageBoundaries);
+                    } else {
+                        // never leave a longer, stale boundary array behind the merge
+                        summaryData.put("pages", FieldValue.delete());
+                    }
+
                     firestore_.collection(FIRESTORE_NEWS_SUMMARY_PATH)
                             .document(FIRESTORE_NEWS_SUMMARY_DOC_ID)
                             .set(summaryData, SetOptions.merge())
                             .get();
 
-                    getLogger(this).infoFormat("published news summary >>> totalItems: %s ; feeds: %s ; errors: %s", totalItems, feedCounts.keySet(), errors.size());
+                    getLogger(this).infoFormat(
+                            "published news summary >>> totalItems: %s ; feeds: %s ; pages: %s ; errors: %s",
+                            totalItems,
+                            feedCounts.keySet(),
+                            pageBoundaries.size(),
+                            errors.size()
+                    );
                 });
     }
 
