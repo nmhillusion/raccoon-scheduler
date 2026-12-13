@@ -572,6 +572,8 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                             bulkWriter.delete(expiredDocument.getReference());
                         }
                         deletedCount += expiredDocuments.size();
+                        // deletions must be committed before the next query, or the same batch returns again
+                        bulkWriter.flush().get();
 
                         if (expiredDocuments.size() < CLEAN_UP_BATCH_SIZE) {
                             break;
@@ -792,41 +794,38 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
 //            source: parseSourceFromLink(getItemAt0(it.link)),
 //        }));
 
-        final JSONArray itemJsonArray = prettyRespContent
-                .getJSONObject("rss")
-                .getJSONObject("channel")
-                .getJSONArray("item");
-
+        final JSONObject rssJson = prettyRespContent.optJSONObject("rss");
+        // a one-entry feed arrives as an object, not as an array
+        final List<JSONObject> itemJsonList = CrawlNewsHelper.optItemList(
+                null == rssJson ? null : rssJson.optJSONObject("channel"),
+                "item"
+        );
 
         final String datePattern = sourceInfo.optString("datePattern");
         final ArrayList<NewsEntity> newsEntities = new ArrayList<>();
-        if (null != itemJsonArray) {
-            for (int itemIdx = 0; itemIdx < itemJsonArray.length(); ++itemIdx) {
-                final JSONObject itemJson = itemJsonArray.getJSONObject(itemIdx);
+        for (final JSONObject itemJson : itemJsonList) {
+            final NewsEntity newsEntity = new NewsEntity()
+                    .setTitle(itemJson.optString("title"))
+                    .setDescription(
+                            itemJson.optString("content:encoded", itemJson.optString("description"))
+                    )
+                    .setLink(CrawlNewsHelper.parseLinkFromFeed(
+                            itemJson.optString("link")
+                    ))
+                    .setPubDate(
+                            DateUtil.convertToZonedDateTime(
+                                    DateUtil.parse(itemJson.optString("pubDate"), datePattern)
+                            )
+                    )
+                    .setSourceDomain(CrawlNewsHelper.parseSourceFromLink(
+                            itemJson.optString("link")
+                    ))
+                    .setSourceUrl(sourceUrl);
+            newsEntity.setCoverImageSrc(
+                    CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson)
+            );
 
-                final NewsEntity newsEntity = new NewsEntity()
-                        .setTitle(itemJson.optString("title"))
-                        .setDescription(
-                                itemJson.optString("content:encoded", itemJson.optString("description"))
-                        )
-                        .setLink(CrawlNewsHelper.parseLinkFromFeed(
-                                itemJson.optString("link")
-                        ))
-                        .setPubDate(
-                                DateUtil.convertToZonedDateTime(
-                                        DateUtil.parse(itemJson.optString("pubDate"), datePattern)
-                                )
-                        )
-                        .setSourceDomain(CrawlNewsHelper.parseSourceFromLink(
-                                itemJson.optString("link")
-                        ))
-                        .setSourceUrl(sourceUrl);
-                newsEntity.setCoverImageSrc(
-                        CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson)
-                );
-
-                newsEntities.add(newsEntity);
-            }
+            newsEntities.add(newsEntity);
         }
 
         return newsEntities;
@@ -842,43 +841,38 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
 //                    parseLinkFromFeed(getItemAt0(it.link))
 //            ),
 //        }));
-        final JSONArray itemJsonArray = prettyRespContent
-                .getJSONObject("feed")
-                .getJSONArray("entry");
+        final List<JSONObject> itemJsonList = CrawlNewsHelper.optItemList(
+                prettyRespContent.optJSONObject("feed"),
+                "entry"
+        );
 
         final String datePattern = sourceInfo.optString("datePattern");
 
         final ArrayList<NewsEntity> newsEntities = new ArrayList<>();
-        if (null != itemJsonArray) {
-            for (int itemIdx = 0; itemIdx < itemJsonArray.length(); ++itemIdx) {
-                final JSONObject itemJson = itemJsonArray.getJSONObject(itemIdx);
-                final NewsEntity newsEntity = new NewsEntity()
-                        .setTitle(itemJson.getString("title"))
-                        .setDescription(
-                                itemJson.optJSONObject("content").optString("content")
-                        )
-                        .setLink(CrawlNewsHelper.parseLinkFromFeed(
-                                itemJson.optJSONObject("link").optString("href")
-                        ))
-                        .setPubDate(
-                                DateUtil.convertToZonedDateTime(
-                                        DateUtil.parse(
-                                                itemJson.optString("published"),
-                                                datePattern
-                                        )
-                                )
-                        )
-                        .setSourceDomain(CrawlNewsHelper.parseSourceFromLink(
-                                itemJson.optJSONObject("link").optString("href")
-                        ))
-                        .setSourceUrl(sourceUrl);
+        for (final JSONObject itemJson : itemJsonList) {
+            final String itemLink = CrawlNewsHelper.parseAtomLink(itemJson);
+            final NewsEntity newsEntity = new NewsEntity()
+                    .setTitle(itemJson.optString("title"))
+                    .setDescription(
+                            CrawlNewsHelper.obtainAtomDescription(itemJson)
+                    )
+                    .setLink(itemLink)
+                    .setPubDate(
+                            DateUtil.convertToZonedDateTime(
+                                    DateUtil.parse(
+                                            itemJson.optString("published"),
+                                            datePattern
+                                    )
+                            )
+                    )
+                    .setSourceDomain(CrawlNewsHelper.parseSourceFromLink(itemLink))
+                    .setSourceUrl(sourceUrl);
 
-                newsEntity.setCoverImageSrc(
-                        CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson)
-                );
+            newsEntity.setCoverImageSrc(
+                    CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson)
+            );
 
-                newsEntities.add(newsEntity);
-            }
+            newsEntities.add(newsEntity);
         }
 
         return newsEntities;

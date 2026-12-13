@@ -7,7 +7,9 @@ import tech.nmhillusion.n2mix.constant.FileExtensionConstant;
 import tech.nmhillusion.n2mix.validator.StringValidator;
 import tech.nmhillusion.raccoon_scheduler.entity.news.NewsEntity;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -54,14 +56,92 @@ public class CrawlNewsHelper {
         return null;
     }
 
+    /**
+     * A feed that holds exactly one entry is rendered by org.json as an object
+     * instead of a one-element array, so the two shapes have to be accepted the
+     * same way. A missing key or a missing parent means "no items", never an
+     * exception: one malformed feed must not skip the whole source.
+     */
+    public static List<JSONObject> optItemList(@Nullable JSONObject parent, String key) {
+        if (null == parent) {
+            return Collections.emptyList();
+        }
+
+        final JSONArray items = parent.optJSONArray(key);
+        if (null != items) {
+            final List<JSONObject> parsedItems = new ArrayList<>(items.length());
+            for (int itemIndex = 0; itemIndex < items.length(); ++itemIndex) {
+                final JSONObject itemJson = items.optJSONObject(itemIndex);
+                if (null != itemJson) {
+                    parsedItems.add(itemJson);
+                }
+            }
+            return parsedItems;
+        }
+
+        final JSONObject singleItem = parent.optJSONObject(key);
+        return null == singleItem ? Collections.emptyList() : List.of(singleItem);
+    }
+
+    /**
+     * Atom entries may omit the content element entirely; the description is
+     * resolved from content, then summary, then description.
+     */
+    public static String obtainAtomDescription(@Nullable JSONObject entryJson) {
+        if (null == entryJson) {
+            return "";
+        }
+
+        final List<String> candidates = List.of(
+                readNestedText(entryJson.optJSONObject("content"), "content"),
+                entryJson.optString("summary"),
+                entryJson.optString("description")
+        );
+
+        return candidates
+                .stream()
+                .filter(candidate -> !StringValidator.isBlank(candidate))
+                .findFirst()
+                .orElse("");
+    }
+
+    /**
+     * Atoms express the entry link either directly as an attribute or under the
+     * wrapper that org.json produces for elements carrying attributes.
+     */
+    @Nullable
+    public static String parseAtomLink(@Nullable JSONObject entryJson) {
+        if (null == entryJson) {
+            return null;
+        }
+
+        final JSONObject linkJson = entryJson.optJSONObject("link");
+        if (null == linkJson) {
+            return null;
+        }
+
+        final String directHref = linkJson.optString("href");
+        if (!StringValidator.isBlank(directHref)) {
+            return directHref;
+        }
+
+        final JSONObject wrappedLink = linkJson.optJSONObject("$");
+        return null == wrappedLink ? null : wrappedLink.optString("href", null);
+    }
+
+    private static String readNestedText(@Nullable JSONObject parent, String key) {
+        return null == parent ? "" : parent.optString(key);
+    }
+
     public static String parseSourceFromLink(String link) {
         if (null == link) {
             return null;
         }
 
-        link = link.replaceFirst("https?://", "");
-        link = link.substring(0, link.indexOf("/"));
-        return link;
+        final String withoutScheme = link.replaceFirst("https?://", "");
+        // a link may carry no path at all; keep the host instead of failing on index -1
+        final int pathStartIndex = withoutScheme.indexOf("/");
+        return pathStartIndex < 0 ? withoutScheme : withoutScheme.substring(0, pathStartIndex);
     }
 
     @Nullable
