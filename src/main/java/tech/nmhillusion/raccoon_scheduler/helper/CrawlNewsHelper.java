@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -145,7 +146,9 @@ public class CrawlNewsHelper {
     }
 
     @Nullable
-    public static String obtainCoverImageFromNews(NewsEntity newsEntity, @Nullable JSONObject itemJson) {
+    public static String obtainCoverImageFromNews(NewsEntity newsEntity,
+                                                  @Nullable JSONObject itemJson,
+                                                  Predicate<String> isCoverUrlAccessible) {
         String coverSrc = null;
         if (null != itemJson) {
             coverSrc = obtainImageSrcFromMediaContent(itemJson);
@@ -164,7 +167,11 @@ public class CrawlNewsHelper {
         }
 
         if (!StringValidator.isBlank(coverSrc)) {
-            coverSrc = notZoomCoverImageByLink(coverSrc);
+            final String normalizedCoverSrc = notZoomCoverImageByLink(coverSrc);
+            if (!normalizedCoverSrc.equals(coverSrc) && !isCoverUrlAccessible.test(normalizedCoverSrc)) {
+                return coverSrc;
+            }
+            coverSrc = normalizedCoverSrc;
         }
 
         return coverSrc;
@@ -207,7 +214,7 @@ public class CrawlNewsHelper {
     }
 
     private static String notZoomCoverImageByLink(String coverSrc) {
-        return coverSrc.replaceAll("/zoom/\\d+_\\d+/|/\\d+x\\d+/", "/")
+        return coverSrc.replaceAll("/zoom/\\d+[x_]\\d+/|/\\d+x\\d+/", "/")
                 .replaceAll("/thumb_x\\d+x\\d+/", "/");
     }
 

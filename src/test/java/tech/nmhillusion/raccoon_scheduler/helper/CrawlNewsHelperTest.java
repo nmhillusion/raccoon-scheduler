@@ -2,8 +2,10 @@ package tech.nmhillusion.raccoon_scheduler.helper;
 
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import tech.nmhillusion.raccoon_scheduler.entity.news.NewsEntity;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -138,5 +140,49 @@ class CrawlNewsHelperTest {
     @Test
     void sourceFromLinkIsNullWhenTheLinkIsMissing() {
         assertNull(CrawlNewsHelper.parseSourceFromLink(null));
+    }
+
+    @Test
+    void deZoomRemovesTheWholeZoomDimensionSegment() {
+        final NewsEntity newsEntity = new NewsEntity().setDescription("");
+        final JSONObject itemJson = jsonObjectOf("""
+                {"media:content": {"url": "https://vietbao.vn/zoom/480x288/uploads/images/2026/12/15/anh-man-hinh-2026-12-15-luc-053136-1797287527.png"}}
+                """);
+
+        assertEquals(
+                "https://vietbao.vn/uploads/images/2026/12/15/anh-man-hinh-2026-12-15-luc-053136-1797287527.png",
+                CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson, url -> true)
+        );
+    }
+
+    @Test
+    void deZoomFallsBackToOriginalWhenRewrittenUrlIsNotAccessible() {
+        final NewsEntity newsEntity = new NewsEntity().setDescription("");
+        final JSONObject itemJson = jsonObjectOf("""
+                {"media:content": {"url": "https://vietbao.vn/zoom/480x288/uploads/images/2026/12/15/anh-man-hinh-2026-12-15-luc-053136-1797287527.png"}}
+                """);
+
+        assertEquals(
+                "https://vietbao.vn/zoom/480x288/uploads/images/2026/12/15/anh-man-hinh-2026-12-15-luc-053136-1797287527.png",
+                CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson, url -> false)
+        );
+    }
+
+    @Test
+    void coverUrlIsNotProbedWhenItWasNotRewritten() {
+        final NewsEntity newsEntity = new NewsEntity().setDescription("");
+        final JSONObject itemJson = jsonObjectOf("""
+                {"image": "https://vnexpress.net/cover.png"}
+                """);
+        final AtomicBoolean probed = new AtomicBoolean(false);
+
+        assertEquals(
+                "https://vnexpress.net/cover.png",
+                CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson, url -> {
+                    probed.set(true);
+                    return false;
+                })
+        );
+        assertFalse(probed.get());
     }
 }

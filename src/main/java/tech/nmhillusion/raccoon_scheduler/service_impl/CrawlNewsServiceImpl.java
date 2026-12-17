@@ -23,6 +23,7 @@ import tech.nmhillusion.n2mix.util.IOStreamUtil;
 import tech.nmhillusion.n2mix.util.StringUtil;
 import tech.nmhillusion.raccoon_scheduler.entity.gmail.MailEntity;
 import tech.nmhillusion.raccoon_scheduler.entity.news.NewsEntity;
+import tech.nmhillusion.raccoon_scheduler.helper.CoverImageUrlVerifier;
 import tech.nmhillusion.raccoon_scheduler.helper.CrawlErrorCollector;
 import tech.nmhillusion.raccoon_scheduler.helper.CrawlNewsHelper;
 import tech.nmhillusion.raccoon_scheduler.helper.NewsItemDocumentMapper;
@@ -794,7 +795,9 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                     ))
                     .setSourceUrl(sourceUrl);
             newsEntity.setCoverImageSrc(
-                    CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson)
+                    CrawlNewsHelper.obtainCoverImageFromNews(
+                            newsEntity, itemJson, CoverImageUrlVerifier::isAccessible
+                    )
             );
 
             newsEntities.add(newsEntity);
@@ -841,7 +844,9 @@ public class CrawlNewsServiceImpl extends BaseSchedulerServiceImpl implements Cr
                     .setSourceUrl(sourceUrl);
 
             newsEntity.setCoverImageSrc(
-                    CrawlNewsHelper.obtainCoverImageFromNews(newsEntity, itemJson)
+                    CrawlNewsHelper.obtainCoverImageFromNews(
+                            newsEntity, itemJson, CoverImageUrlVerifier::isAccessible
+                    )
             );
 
             newsEntities.add(newsEntity);
